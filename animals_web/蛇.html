@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SVG转Canvas粒子化</title>
+    <style>
+        body {
+            margin: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background-color: #1a1a1a;
+        }
+        canvas {
+            border: 1px solid #333;
+            background-color: #000;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="particleCanvas"></canvas>
+
+    <script>
+        // 获取Canvas元素和上下文
+        const canvas = document.getElementById('particleCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // 粒子数组
+        let particles = [];
+        // SVG加载状态
+        let svgLoaded = false;
+
+        // 第一步：加载SVG文件并渲染到Canvas
+        async function loadAndRenderSVG() {
+    try {
+        // 读取svg文件夹下的snake.svg文件
+        const response = await fetch('./svg/snake2.svg');
+        if (!response.ok) throw new Error('SVG文件加载失败');
+        
+        const svgText = await response.text();
+        // 将SVG文本转为DataURL，方便Image对象加载
+        const svgDataUrl = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svgText)))}`;
+        
+        // 创建Image对象加载SVG
+        const img = new Image();
+        img.onload = function() {
+            // 设置Canvas尺寸与SVG一致（可根据需要调整）
+            canvas.width = img.width;
+            canvas.height = img.height;
+            
+            // 将SVG绘制到Canvas
+            ctx.drawImage(img, 0, 0);
+            
+            // 第二步：提取非透明像素点和颜色
+            extractPixels();
+            
+            // 标记SVG加载完成
+            svgLoaded = true;
+            
+            // 第三步：初始化粒子并启动动画
+            initParticles();
+            animate();
+        };
+        // 修正后的onerror回调
+        img.onerror = () => { throw new Error('SVG图片加载失败'); };
+        img.src = svgDataUrl;
+    } catch (error) {
+        console.error('加载SVG出错：', error);
+    }
+}
+        // 提取Canvas中非透明像素的位置和颜色
+        function extractPixels() {
+            // 获取Canvas所有像素数据（每个像素占4位：r,g,b,a）
+            const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const data = imageData.data;
+            
+            // 遍历所有像素（步长为4，对应rgba）
+            for (let y = 0; y < canvas.height; y++) {
+                for (let x = 0; x < canvas.width; x++) {
+                    const index = (y * canvas.width + x) * 4;
+                    const alpha = data[index + 3]; // 透明度通道（0-255）
+                    
+                    // 只保留非透明像素（alpha>0，可调整阈值如alpha>50过滤淡色）
+                    if (alpha > 0) {
+                        const r = data[index];     // 红色通道
+                        const g = data[index + 1]; // 绿色通道
+                        const b = data[index + 2]; // 蓝色通道
+                        
+                        // 存储像素信息
+                        particles.push({
+                            x: x,          // 原始X坐标
+                            y: y,          // 原始Y坐标
+                            targetX: x,    // 目标X坐标（用于粒子归位）
+                            targetY: y,    // 目标Y坐标
+                            r: r,          // 红色值
+                            g: g,          // 绿色值
+                            b: b,          // 蓝色值
+                            size: Math.random() * 2 + 1, // 粒子大小（随机）
+                            // 粒子初始偏移（随机）
+                            vx: (Math.random() - 0.5) * 2,
+                            vy: (Math.random() - 0.5) * 2
+                        });
+                    }
+                }
+            }
+            
+            // 清空Canvas（准备绘制粒子）
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+        }
+
+        // 初始化粒子（可选：添加随机初始位置）
+        function initParticles() {
+            particles.forEach(particle => {
+                // 让粒子从Canvas中心扩散
+                particle.x = canvas.width / 2;
+                particle.y = canvas.height / 2;
+            });
+        }
+
+        // 粒子动画循环
+        function animate() {
+            if (!svgLoaded) return;
+            
+            // 清空Canvas
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            // 更新并绘制每个粒子
+            particles.forEach(particle => {
+                // 粒子向目标位置移动（缓动效果）
+                particle.vx += (particle.targetX - particle.x) * 0.01;
+                particle.vy += (particle.targetY - particle.y) * 0.01;
+                
+                // 增加阻尼，让粒子减速
+                particle.vx *= 0.95;
+                particle.vy *= 0.95;
+                
+                // 更新位置
+                particle.x += particle.vx;
+                particle.y += particle.vy;
+                
+                // 绘制粒子（圆形）
+                ctx.fillStyle = `rgb(${particle.r}, ${particle.g}, ${particle.b})`;
+                ctx.beginPath();
+                ctx.arc(particle.x, particle.y, particle.size, 0, Math.PI * 2);
+                ctx.fill();
+            });
+            
+            // 循环动画
+            requestAnimationFrame(animate);
+        }
+
+        // 启动整个流程
+        loadAndRenderSVG();
+    </script>
+</body>
+</html>

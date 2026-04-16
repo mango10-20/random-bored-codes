@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>粒子生肖 · 可调抖动与深度 + 独立缩放</title>
+    <style>
+        body {
+            margin: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background-color: #1a1a1a;
+            overflow: hidden;
+            position: relative;
+            font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        }
+        canvas {
+            border: none;
+            background-color: #000;
+            cursor: grab;
+            display: block;
+            box-shadow: 0 0 30px rgba(0,0,0,0.8);
+        }
+        canvas:active {
+            cursor: grabbing;
+        }
+        .bottom-bar {
+            position: absolute;
+            bottom: 30px;
+            left: 0;
+            right: 0;
+            display: flex;
+            justify-content: center;
+            gap: 20px;
+            z-index: 20;
+            pointer-events: none;
+        }
+        .bottom-bar button {
+            pointer-events: auto;
+            padding: 14px 28px;
+            background-color: #2a2a2a;
+            color: white;
+            border: 2px solid #4a4a4a;
+            border-radius: 60px;
+            font-size: 28px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            min-width: 80px;
+            box-shadow: 0 8px 20px rgba(0,0,0,0.5);
+            letter-spacing: 2px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .bottom-bar button:hover {
+            background-color: #3d3d3d;
+            border-color: #6a6a6a;
+            transform: scale(1.05);
+        }
+        .bottom-bar button:active {
+            transform: scale(0.98);
+        }
+        .bottom-bar button:disabled {
+            opacity: 0.3;
+            pointer-events: none;
+            border-color: #333;
+            transform: none;
+        }
+        #resetBtn {
+            background-color: #1e3a5f;
+            border-color: #2b4a78;
+            font-size: 20px;
+            padding: 14px 30px;
+        }
+        #resetBtn:hover {
+            background-color: #234b78;
+        }
+        .arrow {
+            line-height: 1;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="particleCanvas"></canvas>
+    <div class="bottom-bar">
+        <button id="prevBtn" class="arrow" disabled title="上一张"> ← </button>
+        <button id="resetBtn" disabled title="复位视角"> 复位 </button>
+        <button id="nextBtn" class="arrow" disabled title="下一张"> → </button>
+    </div>
+
+    <script>
+        (function() {
+            const canvas = document.getElementById('particleCanvas');
+            const ctx = canvas.getContext('2d');
+
+            // ================= 全局默认配置 =================
+            const GLOBAL_CONFIG = {
+                canvasWidth: 1800,
+                canvasHeight: 900,
+                zDepth: 1,                           // 默认Z轴深度
+                rotateSpeed: 0.005,
+                particleJitterAmplitude: 1.0,        // 默认抖动幅度
+                particleJitterSpeed: 0.08,            // 默认抖动速度
+                particleJitterZAmplitude: 0.8,        // 默认Z轴抖动幅度
+                particleFormDuration: 0.3,            // 球体扩散成型动画时长
+                particleSwitchDuration: 1.0,          // 切换打散重组时长
+                particleSphereRadius: 100,           // 初始球体大小
+                particleScatterRadius: 500,          // 打散范围
+            };
+
+            // 十二生肖SVG配置 (每个图形可独立覆盖抖动与深度参数，并添加 displayScale 控制整体缩放)
+            const SVG_CONFIG_LIST = [
+                { name: "01鼠.svg", density: 2, size: 0.2, particleJitterAmplitude: 0.5, particleJitterSpeed: 0.15, particleJitterZAmplitude: 0.8, displayScale: 0.4 },
+                { name: "02牛.svg", density: 2, size: 0.2, particleJitterAmplitude: 0.5, particleJitterSpeed: 0.15, particleJitterZAmplitude: 0.8, displayScale: 0.4 },
+                { name: "03虎.svg", density: 2, size: 0.2, particleJitterAmplitude: 0.5, particleJitterSpeed: 0.15, particleJitterZAmplitude: 0.8, displayScale: 0.4 },
+                { name: "04兔.svg", density: 2, size: 0.2, particleJitterAmplitude: 0.5, particleJitterSpeed: 0.15, particleJitterZAmplitude: 0.8, displayScale: 0.4 },
+                { name: "05龙.svg", density: 2, size: 0.2, particleJitterAmplitude: 0.5, particleJitterSpeed: 0.15, particleJitterZAmplitude: 0.8, displayScale: 0.4 },
+                { name: "图片5.svg", density: 20, size: 1, particleJitterAmplitude: 1.0, particleJitterSpeed: 0.00, particleJitterZAmplitude: 0.8, displayScale: 1.0 }, // 第六张放大1.5倍
+                { name: "07马.svg", density: 2, size: 0.2, particleJitterAmplitude: 0.5, particleJitterSpeed: 0.15, particleJitterZAmplitude: 0.8, displayScale: 0.4 },
+                { name: "08羊.svg", density: 2, size: 0.2, particleJitterAmplitude: 0.5, particleJitterSpeed: 0.15, particleJitterZAmplitude: 0.8, displayScale: 0.4 },
+                { name: "09猴.svg", density: 2, size: 0.2, particleJitterAmplitude: 0.5, particleJitterSpeed: 0.15, particleJitterZAmplitude: 0.8, displayScale: 0.4 },
+                { name: "10鸡.svg", density: 2, size: 0.2, particleJitterAmplitude: 0.5, particleJitterSpeed: 0.15, particleJitterZAmplitude: 0.8, displayScale: 0.4 },
+                { name: "11狗.svg", density: 2, size: 0.2, particleJitterAmplitude: 0.5, particleJitterSpeed: 0.15, particleJitterZAmplitude: 0.8, displayScale: 0.4 },
+                { name: "12猪.svg", density: 2, size: 0.2, particleJitterAmplitude: 0.5, particleJitterSpeed: 0.15, particleJitterZAmplitude: 0.8, displayScale: 0.4 }
+            ];
+
+            // ================= 状态变量 =================
+            let particles = [];
+            let currentIndex = 0;               // 当前显示的图形索引 (0~11)
+            let isSphereMode = true;              // 初始为球体模式 (显示彩色球体)
+            let isAnimating = false;
+            let animStartTime = 0;
+            let animationType = null;             // 'form' 或 'switch'
+            let jitterTime = 0;                    // 用于抖动的累计时间
+            let rotation = { x: 0, y: 0 };
+            let mouseDown = false;
+            let lastMouse = { x: 0, y: 0 };
+
+            // 画布中心坐标 (用于投影及球体生成)
+            canvas.width = GLOBAL_CONFIG.canvasWidth;
+            canvas.height = GLOBAL_CONFIG.canvasHeight;
+            const centerX = canvas.width / 2;      // 900
+            const centerY = canvas.height / 2;     // 450
+
+            // DOM 元素
+            const prevBtn = document.getElementById('prevBtn');
+            const nextBtn = document.getElementById('nextBtn');
+            const resetBtn = document.getElementById('resetBtn');
+
+            // ================= 初始化画布与交互 =================
+            function initCanvas() {
+                canvas.width = GLOBAL_CONFIG.canvasWidth;
+                canvas.height = GLOBAL_CONFIG.canvasHeight;
+
+                canvas.onmousedown = (e) => {
+                    mouseDown = true;
+                    lastMouse = { x: e.clientX, y: e.clientY };
+                };
+                canvas.onmousemove = (e) => {
+                    if (!mouseDown) return;
+                    rotation.y += (e.clientX - lastMouse.x) * GLOBAL_CONFIG.rotateSpeed;
+                    rotation.x += (e.clientY - lastMouse.y) * GLOBAL_CONFIG.rotateSpeed;
+                    lastMouse = { x: e.clientX, y: e.clientY };
+                };
+                canvas.onmouseup = () => mouseDown = false;
+                canvas.onmouseleave = () => mouseDown = false;
+            }
+            initCanvas();
+
+            // 辅助函数：从配置中获取参数（若未定义则使用全局默认）
+            function getCfgParam(cfg, param) {
+                return cfg[param] !== undefined ? cfg[param] : GLOBAL_CONFIG[param];
+            }
+
+            // ================= 加载首图，生成彩色球体 =================
+            async function initColorSphereFromFirstSVG() {
+                try {
+                    const firstCfg = SVG_CONFIG_LIST[0];
+                    
+                    const resp = await fetch(`./svg/${firstCfg.name}`);
+                    const text = await resp.text();
+                    const img = new Image();
+                    
+                    img.onload = function() {
+                        const temp = document.createElement('canvas');
+                        const tctx = temp.getContext('2d');
+                        temp.width = img.width;
+                        temp.height = img.height;
+                        tctx.drawImage(img, 0, 0);
+                        
+                        // 计算基础缩放（适配画布并预留20%边距）
+                        const baseScale = Math.min(
+                            GLOBAL_CONFIG.canvasWidth / img.width,
+                            GLOBAL_CONFIG.canvasHeight / img.height
+                        ) * 0.8;
+                        
+                        // 应用图形的独立缩放因子
+                        const displayScale = firstCfg.displayScale || 1.0;
+                        const finalScale = baseScale * displayScale;
+                        
+                        // 重新计算居中偏移
+                        const ox = (GLOBAL_CONFIG.canvasWidth - img.width * finalScale) / 2;
+                        const oy = (GLOBAL_CONFIG.canvasHeight - img.height * finalScale) / 2;
+                        
+                        // 生成彩色球体粒子 (位置在球面，颜色取自第一张图，目标位置使用最终缩放)
+                        generateSphereParticlesFromSVG(tctx, img.width, img.height, finalScale, ox, oy, firstCfg);
+                        
+                        currentIndex = 0;
+                        isSphereMode = true;
+                        isAnimating = false;
+                        animationType = null;
+                        
+                        // 启用按钮
+                        prevBtn.disabled = false;
+                        nextBtn.disabled = false;
+                        resetBtn.disabled = false;
+                    };
+                    img.src = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(text)))}`;
+                } catch (e) {
+                    console.error('首图加载失败，使用白色球体', e);
+                    fallbackWhiteSphere();
+                }
+            }
+
+            // 根据SVG像素生成粒子，但位置放在球面上 (彩色球体)
+            // 参数 finalScale: 最终使用的缩放倍数，ox/oy: 基于finalScale的偏移
+            function generateSphereParticlesFromSVG(tctx, w, h, finalScale, ox, oy, cfg) {
+                particles = [];
+                const data = tctx.getImageData(0, 0, w, h).data;
+                const cx = centerX, cy = centerY, cz = 0;
+                const r = GLOBAL_CONFIG.particleSphereRadius;
+                const zDepth = getCfgParam(cfg, 'zDepth');
+                
+                for (let y = 0; y < h; y += cfg.density) {
+                    for (let x = 0; x < w; x += cfg.density) {
+                        const i = (y * w + x) * 4;
+                        if (data[i + 3] > 0) {
+                            // 图形目标位置 (使用最终缩放)
+                            const tx = x * finalScale + ox;
+                            const ty = y * finalScale + oy;
+                            const tz = (Math.random() - 0.5) * zDepth;
+                            
+                            // 球面随机位置 (均匀分布)
+                            const theta = Math.random() * Math.PI * 2;
+                            const phi = Math.acos(2 * Math.random() - 1);
+                            const px = cx + r * Math.sin(phi) * Math.cos(theta);
+                            const py = cy + r * Math.sin(phi) * Math.sin(theta);
+                            const pz = cz + r * Math.cos(phi);
+                            
+                            // 散射位置 (基于目标)
+                            const scatterX = tx + (Math.random() - 0.5) * GLOBAL_CONFIG.particleScatterRadius;
+                            const scatterY = ty + (Math.random() - 0.5) * GLOBAL_CONFIG.particleScatterRadius;
+                            const scatterZ = tz + (Math.random() - 0.5) * zDepth * 0.5;
+                            
+                            particles.push({
+                                x: px, y: py, z: pz,
+                                targetX: tx, targetY: ty, targetZ: tz,
+                                scatterX, scatterY, scatterZ,
+                                r: data[i], g: data[i+1], b: data[i+2],
+                                size: Math.random() * cfg.size + 1,
+                                jitter: Math.random() * Math.PI * 2   // 随机相位
+                            });
+                        }
+                    }
+                }
+            }
+
+            function fallbackWhiteSphere() {
+                particles = [];
+                const cx = centerX, cy = centerY, cz = 0;
+                const r = GLOBAL_CONFIG.particleSphereRadius;
+                for (let i = 0; i < 3000; i++) {
+                    const theta = Math.random() * Math.PI * 2;
+                    const phi = Math.acos(2 * Math.random() - 1);
+                    particles.push({
+                        x: cx + r * Math.sin(phi) * Math.cos(theta),
+                        y: cy + r * Math.sin(phi) * Math.sin(theta),
+                        z: cz + r * Math.cos(phi),
+                        targetX: cx, targetY: cy, targetZ: 0,
+                        scatterX: 0, scatterY: 0, scatterZ: 0,
+                        r: 255, g: 255, b: 255,
+                        size: 1.5,
+                        jitter: Math.random() * Math.PI * 2
+                    });
+                }
+                currentIndex = 0;
+                isSphereMode = true;
+                prevBtn.disabled = false;
+                nextBtn.disabled = false;
+                resetBtn.disabled = false;
+            }
+
+            // ================= 加载新SVG并更新粒子目标 (用于切换) =================
+            async function loadAndUpdateTargets(cfg) {
+                return new Promise((resolve) => {
+                    fetch(`./svg/${cfg.name}`)
+                        .then(resp => resp.text())
+                        .then(text => {
+                            const img = new Image();
+                            img.onload = function() {
+                                const temp = document.createElement('canvas');
+                                const tctx = temp.getContext('2d');
+                                temp.width = img.width;
+                                temp.height = img.height;
+                                tctx.drawImage(img, 0, 0);
+                                
+                                // 计算基础缩放
+                                const baseScale = Math.min(
+                                    GLOBAL_CONFIG.canvasWidth / img.width,
+                                    GLOBAL_CONFIG.canvasHeight / img.height
+                                ) * 0.8;
+                                
+                                // 应用图形的独立缩放因子
+                                const displayScale = cfg.displayScale || 1.0;
+                                const finalScale = baseScale * displayScale;
+                                
+                                // 重新计算居中偏移
+                                const ox = (GLOBAL_CONFIG.canvasWidth - img.width * finalScale) / 2;
+                                const oy = (GLOBAL_CONFIG.canvasHeight - img.height * finalScale) / 2;
+                                
+                                updateParticleTargets(tctx, img.width, img.height, finalScale, ox, oy, cfg);
+                                resolve();
+                            };
+                            img.src = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(text)))}`;
+                        })
+                        .catch(e => {
+                            console.error(e);
+                            resolve();
+                        });
+                });
+            }
+
+            // 更新粒子目标数组 (使用传入的 finalScale 和偏移)
+            function updateParticleTargets(tctx, w, h, finalScale, ox, oy, cfg) {
+                const data = tctx.getImageData(0, 0, w, h).data;
+                const newTargets = [];
+                const zDepth = getCfgParam(cfg, 'zDepth');
+                
+                for (let y = 0; y < h; y += cfg.density) {
+                    for (let x = 0; x < w; x += cfg.density) {
+                        const i = (y * w + x) * 4;
+                        if (data[i + 3] > 0) {
+                            const tx = x * finalScale + ox;
+                            const ty = y * finalScale + oy;
+                            const tz = (Math.random() - 0.5) * zDepth;
+                            newTargets.push({
+                                tx, ty, tz,
+                                r: data[i], g: data[i+1], b: data[i+2],
+                                size: Math.random() * cfg.size + 1
+                            });
+                        }
+                    }
+                }
+
+                // 调整粒子数组长度
+                if (particles.length > newTargets.length) {
+                    particles.splice(newTargets.length);
+                } else if (particles.length < newTargets.length) {
+                    const last = particles[particles.length - 1] || { x:centerX, y:centerY, z:0, r:255, g:255, b:255, size:1, jitter:0 };
+                    for (let i = particles.length; i < newTargets.length; i++) {
+                        particles.push({ ...last, jitter: Math.random() * Math.PI * 2 });
+                    }
+                }
+
+                // 更新每个粒子的目标与颜色
+                for (let i = 0; i < newTargets.length; i++) {
+                    const p = particles[i];
+                    const t = newTargets[i];
+                    p.targetX = t.tx;
+                    p.targetY = t.ty;
+                    p.targetZ = t.tz;
+                    p.scatterX = t.tx + (Math.random() - 0.5) * GLOBAL_CONFIG.particleScatterRadius;
+                    p.scatterY = t.ty + (Math.random() - 0.5) * GLOBAL_CONFIG.particleScatterRadius;
+                    p.scatterZ = t.tz + (Math.random() - 0.5) * zDepth * 0.5;
+                    p.r = t.r;
+                    p.g = t.g;
+                    p.b = t.b;
+                    p.size = t.size;
+                }
+            }
+
+            // ================= 动画控制 =================
+            function startFormAnimation() {
+                animationType = 'form';
+                animStartTime = performance.now();
+                setTimeout(() => {
+                    isAnimating = false;
+                    animationType = null;
+                    // 精确对齐目标
+                    particles.forEach(p => {
+                        p.x = p.targetX;
+                        p.y = p.targetY;
+                        p.z = p.targetZ;
+                    });
+                    prevBtn.disabled = false;
+                    nextBtn.disabled = false;
+                }, GLOBAL_CONFIG.particleFormDuration * 1000);
+            }
+
+            function startSwitchAnimation() {
+                animationType = 'switch';
+                animStartTime = performance.now();
+                setTimeout(() => {
+                    isAnimating = false;
+                    animationType = null;
+                    particles.forEach(p => {
+                        p.x = p.targetX;
+                        p.y = p.targetY;
+                        p.z = p.targetZ;
+                    });
+                    prevBtn.disabled = false;
+                    nextBtn.disabled = false;
+                }, GLOBAL_CONFIG.particleSwitchDuration * 1000);
+            }
+
+            // ================= 箭头事件 =================
+            prevBtn.addEventListener('click', async () => {
+                if (isAnimating) return;
+
+                const total = SVG_CONFIG_LIST.length;
+                let targetIndex;
+                let startAsForm = false;
+
+                if (isSphereMode) {
+                    targetIndex = total - 1;
+                    startAsForm = true;
+                } else {
+                    targetIndex = (currentIndex - 1 + total) % total;
+                    startAsForm = false;
+                }
+
+                if (!isSphereMode && targetIndex === currentIndex) return;
+
+                isAnimating = true;
+                prevBtn.disabled = true;
+                nextBtn.disabled = true;
+                
+                const cfg = SVG_CONFIG_LIST[targetIndex];
+
+                if (!isSphereMode) {
+                    particles.forEach(p => {
+                        p.x = p.targetX;
+                        p.y = p.targetY;
+                        p.z = p.targetZ;
+                    });
+                }
+
+                await loadAndUpdateTargets(cfg);
+
+                currentIndex = targetIndex;
+                isSphereMode = false;
+
+                if (startAsForm) {
+                    startFormAnimation();
+                } else {
+                    startSwitchAnimation();
+                }
+            });
+
+            nextBtn.addEventListener('click', async () => {
+                if (isAnimating) return;
+
+                const total = SVG_CONFIG_LIST.length;
+                let targetIndex;
+                let startAsForm = false;
+
+                if (isSphereMode) {
+                    targetIndex = 0;
+                    startAsForm = true;
+                } else {
+                    targetIndex = (currentIndex + 1) % total;
+                    startAsForm = false;
+                }
+
+                if (!isSphereMode && targetIndex === currentIndex) return;
+
+                isAnimating = true;
+                prevBtn.disabled = true;
+                nextBtn.disabled = true;
+
+                const cfg = SVG_CONFIG_LIST[targetIndex];
+
+                if (!isSphereMode) {
+                    particles.forEach(p => {
+                        p.x = p.targetX;
+                        p.y = p.targetY;
+                        p.z = p.targetZ;
+                    });
+                }
+
+                await loadAndUpdateTargets(cfg);
+
+                currentIndex = targetIndex;
+                isSphereMode = false;
+
+                if (startAsForm) {
+                    startFormAnimation();
+                } else {
+                    startSwitchAnimation();
+                }
+            });
+
+            // 复位视角
+            resetBtn.addEventListener('click', () => {
+                rotation.x = 0;
+                rotation.y = 0;
+            });
+
+            // ================= 3D投影 =================
+            function projectParticle(p) {
+                const cx = Math.cos(rotation.x), sx = Math.sin(rotation.x);
+                const cy = Math.cos(rotation.y), sy = Math.sin(rotation.y);
+                let x = p.x - centerX, y = p.y - centerY, z = p.z;
+                const y1 = y * cx - z * sx;
+                const z1 = y * sx + z * cx;
+                const x1 = x * cy + z1 * sy;
+                const z2 = -x * sy + z1 * cx;
+                const scale = 1000 / (1000 + z2);
+                return {
+                    x: centerX + x1 * scale,
+                    y: centerY + y1 * scale,
+                    size: p.size * scale
+                };
+            }
+
+            // ================= 动画循环 =================
+            function animate() {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                const now = performance.now();
+
+                // 动画更新粒子位置
+                if (isAnimating) {
+                    const dt = (now - animStartTime) / 1000;
+                    if (animationType === 'form') {
+                        const prog = Math.min(dt / GLOBAL_CONFIG.particleFormDuration, 1);
+                        const ease = 1 - Math.pow(1 - prog, 3);
+                        particles.forEach(p => {
+                            p.x += (p.targetX - p.x) * ease * 0.3;
+                            p.y += (p.targetY - p.y) * ease * 0.3;
+                            p.z += (p.targetZ - p.z) * ease * 0.3;
+                        });
+                    } else if (animationType === 'switch') {
+                        const prog = Math.min(dt / GLOBAL_CONFIG.particleSwitchDuration, 1);
+                        particles.forEach(p => {
+                            if (prog < 0.5) {
+                                const scatterProg = prog / 0.5;
+                                p.x += (p.scatterX - p.x) * scatterProg * 0.1;
+                                p.y += (p.scatterY - p.y) * scatterProg * 0.1;
+                                p.z += (p.scatterZ - p.z) * scatterProg * 0.1;
+                            } else {
+                                const reformProg = (prog - 0.5) / 0.5;
+                                const ease = 1 - Math.pow(1 - reformProg, 3);
+                                p.x += (p.targetX - p.x) * ease * 0.2;
+                                p.y += (p.targetY - p.y) * ease * 0.2;
+                                p.z += (p.targetZ - p.z) * ease * 0.2;
+                            }
+                        });
+                    }
+                } else {
+                    // 非动画：抖动 (仅图形模式)
+                    if (!isSphereMode) {
+                        const cfg = SVG_CONFIG_LIST[currentIndex];
+                        const amp = getCfgParam(cfg, 'particleJitterAmplitude');
+                        const zAmp = getCfgParam(cfg, 'particleJitterZAmplitude');
+                        const speed = getCfgParam(cfg, 'particleJitterSpeed');
+                        
+                        jitterTime += speed;
+                        
+                        particles.forEach(p => {
+                            const jx = Math.sin(jitterTime + p.jitter) * amp;
+                            const jy = Math.cos(jitterTime + p.jitter) * amp;
+                            const jz = Math.sin(jitterTime * 0.8 + p.jitter) * zAmp;
+                            p.x = p.targetX + jx;
+                            p.y = p.targetY + jy;
+                            p.z = p.targetZ + jz;
+                        });
+                    }
+                }
+
+                // 深度排序 + 绘制
+                particles.sort((a, b) => a.z - b.z);
+                particles.forEach(p => {
+                    const pt = projectParticle(p);
+                    ctx.fillStyle = `rgb(${p.r}, ${p.g}, ${p.b})`;
+                    ctx.beginPath();
+                    ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+                    ctx.fill();
+                });
+
+                requestAnimationFrame(animate);
+            }
+
+            // 启动一切
+            initColorSphereFromFirstSVG();
+            animate();
+        })();
+    </script>
+</body>
+</html>

@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SVG转3D粒子化（点击触发球体扩散成型）</title>
+    <style>
+        body {
+            margin: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background-color: #1a1a1a;
+            overflow: hidden;
+            position: relative;
+        }
+        canvas {
+            border: none;
+            background-color: #000;
+            cursor: grab;
+        }
+        canvas:active {
+            cursor: grabbing;
+        }
+        /* 按钮容器：右上角垂直排列两个按钮 */
+        .btn-container {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px; /* 按钮间距 */
+            z-index: 10;
+        }
+        .control-btn {
+            padding: 12px 24px;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            cursor: pointer;
+            transition: background-color 0.3s;
+        }
+        .control-btn:hover {
+            background-color: #45a049;
+        }
+        .control-btn:active {
+            background-color: #3e8e41;
+        }
+        /* 触发按钮单独样式（可选，区分视觉） */
+        #triggerBtn {
+            background-color: #2196F3;
+        }
+        #triggerBtn:hover {
+            background-color: #0b7dda;
+        }
+        #triggerBtn:active {
+            background-color: #096ec2;
+        }
+        /* 禁用状态样式 */
+        .control-btn:disabled {
+            background-color: #666;
+            cursor: not-allowed;
+            opacity: 0.7;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="particleCanvas"></canvas>
+    <!-- 按钮容器：触发按钮 + 复位按钮 -->
+    <div class="btn-container">
+        <button id="triggerBtn" class="control-btn">开始成型</button>
+        <button id="resetBtn" class="control-btn" disabled>复位视角</button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('particleCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // === 核心配置 ===
+        const CONFIG = {
+            canvasWidth: 1800,                // Canvas宽度（放大显示）
+            canvasHeight: 900,               // Canvas高度（放大显示）
+            particleDensity: 3,              // 粒子密度（数值越大越稀疏，1=最密，推荐3-5）
+            particleSize: 1.5,                 // 粒子基础大小
+            zDepth: 1,                     // 3D深度范围
+            rotateSpeed: 0.005,              // 鼠标拖动旋转速度
+            particleJitterAmplitude: 1.5,    // 粒子抖动幅度（数值越小越轻微，推荐1-3）
+            particleJitterSpeed: 0.02,       // 粒子抖动速度（数值越小越缓慢，推荐0.01-0.05）
+            particleJitterZAmplitude: 0.8,   // 粒子Z轴抖动幅度（3D方向轻微抖动）
+            particleFormDuration: 0.5,         // 球体扩散成型动画时长（秒，推荐1-3秒）
+            particleSphereRadius: 100,       // 初始球体半径（越大球体越大，推荐80-120）
+        };
+
+        let particles = [];
+        let svgLoaded = false;
+        let rotation = { x: 0, y: 0 };
+        let mouseDown = false;
+        let lastMouse = { x: 0, y: 0 };
+        let svgOriginalWidth = 0;
+        let svgOriginalHeight = 0;
+        let jitterTime = 0;
+        // 动画控制变量
+        let animationStartTime = 0;         // 动画开始时间戳
+        let isFormAnimationFinished = false; // 是否完成成型动画
+        let isTriggered = false;             // 是否点击了触发按钮（核心新增）
+
+        // === 初始化Canvas和交互 ===
+        function initCanvas() {
+            canvas.width = CONFIG.canvasWidth;
+            canvas.height = CONFIG.canvasHeight;
+            
+            // 鼠标拖动旋转逻辑
+            canvas.addEventListener('mousedown', (e) => {
+                mouseDown = true;
+                lastMouse.x = e.clientX;
+                lastMouse.y = e.clientY;
+            });
+            canvas.addEventListener('mousemove', (e) => {
+                if (mouseDown) {
+                    rotation.y += (e.clientX - lastMouse.x) * CONFIG.rotateSpeed;
+                    rotation.x += (e.clientY - lastMouse.y) * CONFIG.rotateSpeed;
+                    lastMouse.x = e.clientX;
+                    lastMouse.y = e.clientY;
+                }
+            });
+            canvas.addEventListener('mouseup', () => mouseDown = false);
+            canvas.addEventListener('mouseleave', () => mouseDown = false);
+
+            // 新增：触发按钮点击事件
+            const triggerBtn = document.getElementById('triggerBtn');
+            triggerBtn.addEventListener('click', () => {
+                if (!isTriggered && svgLoaded) {
+                    isTriggered = true;
+                    animationStartTime = Date.now(); // 记录动画开始时间
+                    triggerBtn.disabled = true; // 点击后禁用按钮，防止重复触发
+                    document.getElementById('resetBtn').disabled = false; // 启用复位按钮
+                }
+            });
+
+            // 复位按钮逻辑（调整：仅触发后可用）
+            const resetBtn = document.getElementById('resetBtn');
+            resetBtn.addEventListener('click', () => {
+                rotation.x = 0;
+                rotation.y = 0;
+            });
+        }
+
+        // === 加载SVG并提取粒子 ===
+        async function loadAndRenderSVG() {
+            try {
+                const response = await fetch('./svg/图片5.svg');
+                if (!response.ok) throw new Error('SVG文件加载失败');
+                
+                const svgText = await response.text();
+                const svgDataUrl = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svgText)))}`;
+                
+                const img = new Image();
+                img.onload = function() {
+                    svgOriginalWidth = img.width;
+                    svgOriginalHeight = img.height;
+                    
+                    const scaleX = CONFIG.canvasWidth / svgOriginalWidth;
+                    const scaleY = CONFIG.canvasHeight / svgOriginalHeight;
+                    const scale = Math.min(scaleX, scaleY) * 0.8;
+                    
+                    const offsetX = (CONFIG.canvasWidth - svgOriginalWidth * scale) / 2;
+                    const offsetY = (CONFIG.canvasHeight - svgOriginalHeight * scale) / 2;
+                    
+                    const tempCanvas = document.createElement('canvas');
+                    const tempCtx = tempCanvas.getContext('2d');
+                    tempCanvas.width = svgOriginalWidth;
+                    tempCanvas.height = svgOriginalHeight;
+                    tempCtx.drawImage(img, 0, 0);
+                    
+                    extractPixels(tempCtx, scale, offsetX, offsetY);
+                    
+                    svgLoaded = true;
+                    initParticlesAsSphere(); // 初始化粒子为球体（但不开始动画）
+                    animate(); // 启动动画循环（但仅渲染球体，不扩散）
+                };
+                img.onerror = () => { throw new Error('SVG图片加载失败'); };
+                img.src = svgDataUrl;
+            } catch (error) {
+                console.error('加载SVG出错：', error);
+            }
+        }
+
+        // === 提取像素生成粒子 ===
+        function extractPixels(tempCtx, scale, offsetX, offsetY) {
+            const imageData = tempCtx.getImageData(0, 0, svgOriginalWidth, svgOriginalHeight);
+            const data = imageData.data;
+            
+            for (let y = 0; y < svgOriginalHeight; y += CONFIG.particleDensity) {
+                for (let x = 0; x < svgOriginalWidth; x += CONFIG.particleDensity) {
+                    const index = (y * svgOriginalWidth + x) * 4;
+                    const alpha = data[index + 3];
+                    
+                    if (alpha > 0) {
+                        const r = data[index];
+                        const g = data[index + 1];
+                        const b = data[index + 2];
+                        
+                        const targetX = x * scale + offsetX;
+                        const targetY = y * scale + offsetY;
+                        const targetZ = (Math.random() - 0.5) * CONFIG.zDepth;
+                        
+                        const jitterOffset = Math.random() * Math.PI * 2;
+                        
+                        particles.push({
+                            targetX: targetX,    
+                            targetY: targetY,    
+                            targetZ: targetZ,
+                            sphereX: 0,
+                            sphereY: 0,
+                            sphereZ: 0,
+                            x: 0,          
+                            y: 0,          
+                            z: 0,
+                            r: r,
+                            g: g,
+                            b: b,
+                            size: Math.random() * CONFIG.particleSize + 1,
+                            jitterOffset: jitterOffset,
+                            vx: 0,
+                            vy: 0,
+                            vz: 0
+                        });
+                    }
+                }
+            }
+        }
+
+        // === 初始化粒子为3D球体 ===
+        function initParticlesAsSphere() {
+            const centerX = CONFIG.canvasWidth / 2;   
+            const centerY = CONFIG.canvasHeight / 2;  
+            const centerZ = 0;                        
+            const radius = CONFIG.particleSphereRadius; 
+            
+            particles.forEach(particle => {
+                const theta = Math.random() * Math.PI * 2; 
+                const phi = Math.acos(2 * Math.random() - 1); 
+                const r = Math.random() * radius; 
+                
+                particle.sphereX = centerX + r * Math.sin(phi) * Math.cos(theta);
+                particle.sphereY = centerY + r * Math.sin(phi) * Math.sin(theta);
+                particle.sphereZ = centerZ + r * Math.cos(phi);
+                
+                particle.x = particle.sphereX;
+                particle.y = particle.sphereY;
+                particle.z = particle.sphereZ;
+            });
+        }
+
+        // === 3D投影计算 ===
+        function projectParticle(particle) {
+            const cosX = Math.cos(rotation.x);
+            const sinX = Math.sin(rotation.x);
+            const cosY = Math.cos(rotation.y);
+            const sinY = Math.sin(rotation.y);
+
+            let y = particle.y - CONFIG.canvasHeight / 2;
+            let z = particle.z;
+            const rotY = y * cosX - z * sinX;
+            const rotZ = y * sinX + z * cosX;
+
+            let x = particle.x - CONFIG.canvasWidth / 2;
+            const rotX = x * cosY + rotZ * sinY;
+            const finalZ = -x * sinY + rotZ * cosY;
+
+            const scale = 1000 / (1000 + finalZ);
+            const projectedX = CONFIG.canvasWidth / 2 + rotX * scale;
+            const projectedY = CONFIG.canvasHeight / 2 + rotY * scale;
+
+            return {
+                x: projectedX,
+                y: projectedY,
+                size: particle.size * scale,
+                z: finalZ
+            };
+        }
+
+        // === 动画循环（核心：点击触发后才开始扩散）===
+        function animate() {
+            if (!svgLoaded) return;
+            
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 1. 只有点击触发按钮后，才计算成型动画进度
+            if (isTriggered && !isFormAnimationFinished) {
+                const currentTime = Date.now();
+                const elapsedTime = (currentTime - animationStartTime) / 1000; 
+                const progress = Math.min(elapsedTime / CONFIG.particleFormDuration, 1); 
+                
+                if (progress >= 1) {
+                    isFormAnimationFinished = true;
+                }
+
+                const easeProgress = 1 - Math.pow(1 - progress, 3); 
+                
+                particles.forEach(particle => {
+                    particle.x = particle.sphereX + easeProgress * (particle.targetX - particle.sphereX);
+                    particle.y = particle.sphereY + easeProgress * (particle.targetY - particle.sphereY);
+                    particle.z = particle.sphereZ + easeProgress * (particle.targetZ - particle.sphereZ);
+                });
+            }
+
+            // 2. 成型动画完成后，执行粒子抖动
+            if (isFormAnimationFinished) {
+                jitterTime += CONFIG.particleJitterSpeed;
+                
+                particles.forEach(particle => {
+                    const jitterX = Math.sin(jitterTime + particle.jitterOffset) * CONFIG.particleJitterAmplitude;
+                    const jitterY = Math.cos(jitterTime + particle.jitterOffset) * CONFIG.particleJitterAmplitude;
+                    const jitterZ = Math.sin(jitterTime * 0.8 + particle.jitterOffset) * CONFIG.particleJitterZAmplitude;
+                    
+                    particle.x = particle.targetX + jitterX;
+                    particle.y = particle.targetY + jitterY;
+                    particle.z = particle.targetZ + jitterZ;
+                });
+            }
+
+            // 3. 未触发时，粒子保持球体状态（可正常旋转）
+            if (!isTriggered) {
+                particles.forEach(particle => {
+                    particle.x = particle.sphereX;
+                    particle.y = particle.sphereY;
+                    particle.z = particle.sphereZ;
+                });
+            }
+
+            // 4. 按Z轴排序 + 绘制粒子
+            particles.sort((a, b) => a.z - b.z);
+            
+            particles.forEach(particle => {
+                const projected = projectParticle(particle);
+                const alpha = Math.max(0.5, 1 - (projected.z / CONFIG.zDepth));
+                ctx.fillStyle = `rgba(${particle.r}, ${particle.g}, ${particle.b}, ${alpha})`;
+                ctx.beginPath();
+                ctx.arc(projected.x, projected.y, projected.size, 0, Math.PI * 2);
+                ctx.fill();
+            });
+            
+            requestAnimationFrame(animate);
+        }
+
+        // === 启动流程 ===
+        initCanvas();
+        loadAndRenderSVG();
+    </script>
+</body>
+</html>
